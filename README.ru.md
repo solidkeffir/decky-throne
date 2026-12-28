@@ -64,7 +64,7 @@ Throne VPN для Steam Deck подойдёт, если вам нужно:
 - Сам Throne скачивается при установке из [релизов throneproj/Throne](https://github.com/throneproj/Throne/releases)
   и сверяется с SHA-256 релиза
 
-> Ранняя версия: на настоящем Steam Deck ещё не проверялась.
+> Ранняя версия: v0.2.0 работает на настоящем Steam Deck, но пробовали её пока немногие.
 > Пишите в [Issues](https://github.com/solidkeffir/decky-throne/issues), что получилось и что нет.
 
 ---

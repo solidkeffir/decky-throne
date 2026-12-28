@@ -63,7 +63,7 @@ Latest stable build: **[v0.2.0](https://github.com/solidkeffir/decky-throne/rele
 - Throne itself is downloaded from [throneproj/Throne releases](https://github.com/throneproj/Throne/releases)
   at install time and checked against the release SHA-256
 
-> Early version: it has not been tested on real Steam Deck hardware yet.
+> Early version: v0.2.0 works on a real Steam Deck, but few people have tried it so far.
 > Reports in [Issues](https://github.com/solidkeffir/decky-throne/issues) are very welcome.
 
 ---
