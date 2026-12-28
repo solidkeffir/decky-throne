@@ -1,15 +1,22 @@
 #!/usr/bin/env bash
-# Builds out/throne-deck-install.sh: one script with the Decky plugin inside.
-# Users download only that script and run it in Desktop Mode.
+# Builds the release files into out/:
+#   throne-deck-install.sh      one Desktop Mode script with the Decky plugin inside
+#   install-throne-vpn.desktop  downloads and runs that script on a double click
+#   decky-throne-<version>.zip  the plugin alone, for Decky's "Install Plugin from ZIP";
+#                               the plugin also updates itself from it, so keep the name
 set -euo pipefail
 cd "$(dirname "$0")"
 npm run build
 python3 tests/test_protocol.py
+python3 tests/test_update.py
+python3 tests/test_installer.py
+node tests/test_panel.mjs
+node tests/test_panel.mjs ru
 python3 -m py_compile main.py py_modules/throne_api.py
 ver=$(python3 -c 'import json;print(json.load(open("package.json"))["version"])')
-mkdir -p out
+rm -rf out && mkdir -p out
 python3 - "$ver" <<'PY'
-import base64, io, os, sys, tarfile, time
+import base64, io, os, shutil, sys, tarfile, time, zipfile
 
 ver = sys.argv[1]
 files = ["plugin.json", "package.json", "main.py", "README.md", "LICENSE",
@@ -36,4 +43,14 @@ with open(path, "w", encoding="utf-8", newline="\n") as f:
     f.write(out)
 os.chmod(path, 0o755)
 print(path, f"{len(out) // 1024} KB")
+
+path = f"out/decky-throne-{ver}.zip"
+with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+    for f in files:
+        zi = zipfile.ZipInfo("decky-throne/" + f, time.localtime(now)[:6])
+        zi.create_system, zi.external_attr = 3, 0o100644 << 16
+        zi.compress_type = zipfile.ZIP_DEFLATED
+        z.writestr(zi, open(f, "rb").read())
+print(path, f"{os.path.getsize(path) // 1024} KB")
+shutil.copy("installer/install-throne-vpn.desktop", "out/")
 PY

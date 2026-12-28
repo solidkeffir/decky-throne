@@ -1,17 +1,18 @@
 #!/usr/bin/env bash
-# Throne VPN для Steam Deck — установщик для режима рабочего стола.
+# Throne VPN for Steam Deck: the Desktop Mode installer.
 #
-#   bash throne-deck-install.sh              установить или обновить всё и открыть Throne
-#   bash throne-deck-install.sh --uninstall  удалить плагин, службу и ярлыки (профили остаются)
+#   bash throne-deck-install.sh              install or update everything, then open Throne
+#   bash throne-deck-install.sh --uninstall  remove the plugin, service and shortcuts (profiles stay)
 #
-# Что делает:
-#   1. sudo: если у пользователя deck нет пароля, предлагает задать его (Decky без него не ставится);
-#   2. Decky Loader — официальным установщиком, если его ещё нет;
-#   3. Throne — последний релиз с GitHub (throneproj/Throne, linux-amd64), сверка SHA-256;
-#   4. плагин Decky «Throne VPN» (вшит в этот скрипт);
-#   5. ярлык «Throne» в меню и на рабочем столе и открывает окно Throne,
-#      куда вставляется ссылка на подписку.
-# Окно Throne и игровой режим используют одни профили (~/.config/Throne).
+# What it does:
+#   1. sudo: if the deck user has no password, offers to set one (Decky needs it);
+#   2. Decky Loader, with its official installer, unless it is there already;
+#   3. Throne: the latest GitHub release (throneproj/Throne, linux-amd64), SHA-256 checked;
+#   4. the Decky plugin "Throne VPN" (embedded in this script);
+#   5. a "Throne" shortcut in the menu and on the desktop, and opens the Throne window,
+#      where you paste the subscription link.
+# The Throne window and Game Mode share the same profiles (~/.config/Throne).
+# Messages follow the system language: Russian or English.
 set -euo pipefail
 
 PLUGIN_VERSION="@PLUGIN_VERSION@"
@@ -28,49 +29,58 @@ SHARE="$HOME/.local/share/$PLUGIN"
 GUI="$SHARE/throne-gui.sh"
 DESKTOP_FILE="throne-deck.desktop"
 
+case "${LC_ALL:-${LC_MESSAGES:-${LANG:-}}}" in
+    ru*) RU=1 ;;
+    *)   RU="" ;;
+esac
+# L "English text" "Русский текст"
+L() { if [ -n "$RU" ]; then printf '%s' "$2"; else printf '%s' "$1"; fi; }
+
 say()  { printf '\033[1;36m==>\033[0m %s\n' "$*"; }
 ok()   { printf '\033[1;32m ✓\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33m !\033[0m %s\n' "$*" >&2; }
-die()  { printf '\033[1;31mОшибка:\033[0m %s\n' "$*" >&2; exit 1; }
+die()  { printf '\033[1;31m%s\033[0m %s\n' "$(L 'Error:' 'Ошибка:')" "$*" >&2; exit 1; }
 
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
 preflight() {
-    [ "$(id -u)" -ne 0 ] || die "запускайте без sudo, от своего пользователя: bash $0"
-    [ "$(uname -s)" = Linux ] && [ "$(uname -m)" = x86_64 ] || die "нужен Steam Deck / Linux x86_64"
+    [ "$(id -u)" -ne 0 ] || die "$(L "run it without sudo, as your own user: bash $0" "запускайте без sudo, от своего пользователя: bash $0")"
+    [ "$(uname -s)" = Linux ] && [ "$(uname -m)" = x86_64 ] || die "$(L "this needs a Steam Deck / Linux x86_64" "нужен Steam Deck / Linux x86_64")"
     for c in curl python3 tar base64 sha256sum systemctl sudo; do
-        command -v "$c" >/dev/null || die "не найдена команда $c"
+        command -v "$c" >/dev/null || die "$(L "command not found: $c" "не найдена команда $c")"
     done
 }
 
 ensure_sudo() {
     if sudo -n true 2>/dev/null; then return; fi
     if [ "$(passwd -S "$(id -un)" 2>/dev/null | awk '{print $2}')" = "NP" ]; then
-        say "У пользователя $(id -un) нет пароля, а без него нельзя поставить Decky и службу."
-        say "Придумайте пароль (при вводе символы не видны):"
-        passwd </dev/tty || die "пароль не задан"
+        say "$(L "User $(id -un) has no password, and Decky and the service cannot be installed without one." "У пользователя $(id -un) нет пароля, а без него нельзя поставить Decky и службу.")"
+        say "$(L "Choose a password (nothing shows while you type):" "Придумайте пароль (при вводе символы не видны):")"
+        passwd </dev/tty || die "$(L "no password was set" "пароль не задан")"
     fi
-    say "Введите пароль $(id -un) для sudo:"
-    sudo -v </dev/tty || die "sudo не сработал"
-    # sudo не должен забыть пароль за время скачивания
+    say "$(L "Enter the sudo password of $(id -un):" "Введите пароль $(id -un) для sudo:")"
+    sudo -v </dev/tty || die "$(L "sudo failed" "sudo не сработал")"
+    # keep sudo alive while downloading
     ( while kill -0 $$ 2>/dev/null; do sudo -n true 2>/dev/null; sleep 50; done ) &
 }
 
 install_decky() {
     if [ -x "$HB/services/PluginLoader" ] && systemctl is-enabled --quiet plugin_loader 2>/dev/null; then
-        ok "Decky Loader уже установлен ($(cat "$HB/services/.loader.version" 2>/dev/null || echo '?'))"
+        local v
+        v="$(cat "$HB/services/.loader.version" 2>/dev/null || echo '?')"
+        ok "$(L "Decky Loader is already installed ($v)" "Decky Loader уже установлен ($v)")"
         return
     fi
-    say "Ставлю Decky Loader (официальный установщик)…"
-    command -v jq >/dev/null || die "установщику Decky нужен jq, а его нет в системе"
-    curl -fsSL -o "$WORK/decky.sh" "$DECKY_INSTALLER" || die "не удалось скачать установщик Decky"
-    sudo bash "$WORK/decky.sh" || die "установщик Decky завершился с ошибкой"
-    [ -x "$HB/services/PluginLoader" ] || die "Decky Loader не установился"
-    ok "Decky Loader установлен"
+    say "$(L "Installing Decky Loader (official installer)…" "Ставлю Decky Loader (официальный установщик)…")"
+    command -v jq >/dev/null || die "$(L "the Decky installer needs jq, which is missing" "установщику Decky нужен jq, а его нет в системе")"
+    curl -fsSL -o "$WORK/decky.sh" "$DECKY_INSTALLER" || die "$(L "could not download the Decky installer" "не удалось скачать установщик Decky")"
+    sudo bash "$WORK/decky.sh" || die "$(L "the Decky installer failed" "установщик Decky завершился с ошибкой")"
+    [ -x "$HB/services/PluginLoader" ] || die "$(L "Decky Loader was not installed" "Decky Loader не установился")"
+    ok "$(L "Decky Loader installed" "Decky Loader установлен")"
 }
 
-# Печатает: версия, имя файла, URL, sha256 последнего Throne для linux-amd64.
+# Prints version, file name, URL and sha256 of the latest Throne for linux-amd64.
 throne_release() {
     curl -fsSL -H 'Accept: application/vnd.github+json' -H 'User-Agent: decky-throne' \
         "https://api.github.com/repos/$THRONE_REPO/releases/latest" | python3 -I -c '
@@ -128,31 +138,32 @@ PY
 install_throne() {
     local info ver name url sha cur zip=""
     cur="$(cat "$APP/.decky-version" 2>/dev/null || true)"
-    say "Ищу последнюю версию Throne…"
+    say "$(L "Looking up the latest Throne…" "Ищу последнюю версию Throne…")"
     if info="$(throne_release)" && [ -n "$info" ]; then
         read -r ver name url sha <<<"$info"
         if [ "$cur" = "$ver" ] && [ -x "$APP/Throne" ]; then
-            ok "Throne $ver уже установлен"
+            ok "$(L "Throne $ver is already installed" "Throne $ver уже установлен")"
             return
         fi
-        say "Скачиваю $name (~75 МБ)…"
+        say "$(L "Downloading $name (~75 MB)…" "Скачиваю $name (~75 МБ)…")"
         if curl -fL --progress-bar -o "$WORK/$name" "$url"; then
             zip="$WORK/$name"
             if [ "$sha" != "-" ]; then
-                echo "$sha  $zip" | sha256sum -c --quiet - || die "SHA-256 не совпал: файл повреждён"
-                ok "SHA-256 совпадает с релизом"
+                echo "$sha  $zip" | sha256sum -c --quiet - || die "$(L "SHA-256 mismatch: the file is damaged" "SHA-256 не совпал: файл повреждён")"
+                ok "$(L "SHA-256 matches the release" "SHA-256 совпадает с релизом")"
             fi
         fi
     fi
     if [ -z "$zip" ]; then
         zip="$(ls -1t "$HOME"/Downloads/Throne-*-linux-amd64.zip "$HOME"/Загрузки/Throne-*-linux-amd64.zip 2>/dev/null | head -1 || true)"
-        [ -n "$zip" ] || die "GitHub недоступен. Скачайте Throne-<версия>-linux-amd64.zip со страницы
-       https://github.com/$THRONE_REPO/releases в «Загрузки» и запустите скрипт снова."
-        warn "GitHub недоступен, ставлю из $zip"
+        [ -n "$zip" ] || die "$(L "GitHub is unreachable. Download Throne-<version>-linux-amd64.zip from
+       https://github.com/$THRONE_REPO/releases to Downloads and run this script again." "GitHub недоступен. Скачайте Throne-<версия>-linux-amd64.zip со страницы
+       https://github.com/$THRONE_REPO/releases в «Загрузки» и запустите скрипт снова.")"
+        warn "$(L "GitHub is unreachable, installing from $zip" "GitHub недоступен, ставлю из $zip")"
         ver="$(basename "$zip" | sed -E 's/^Throne-(.*)-linux-amd64\.zip$/\1/')"
     fi
-    say "Распаковываю Throne $ver…"
-    extract_throne "$zip" "$WORK/throne" || die "не удалось распаковать Throne"
+    say "$(L "Unpacking Throne $ver…" "Распаковываю Throne $ver…")"
+    extract_throne "$zip" "$WORK/throne" || die "$(L "could not unpack Throne" "не удалось распаковать Throne")"
     echo "$ver" >"$WORK/throne/.decky-version"
     sudo systemctl stop "$UNIT" 2>/dev/null || true
     sudo mkdir -p "$DATA"
@@ -162,7 +173,7 @@ install_throne() {
     sudo chmod 755 "$DATA" "$APP.new"
     sudo rm -rf "$APP"
     sudo mv "$APP.new" "$APP"
-    ok "Throne $ver установлен в $APP"
+    ok "$(L "Throne $ver installed in $APP" "Throne $ver установлен в $APP")"
 }
 
 plugin_payload() {
@@ -172,30 +183,30 @@ PAYLOAD
 }
 
 install_plugin() {
-    say "Ставлю плагин Decky «Throne VPN» $PLUGIN_VERSION…"
+    say "$(L "Installing the Decky plugin “Throne VPN” $PLUGIN_VERSION…" "Ставлю плагин Decky «Throne VPN» $PLUGIN_VERSION…")"
     mkdir -p "$WORK/plugin"
-    plugin_payload | base64 -d | tar -xzf - -C "$WORK/plugin" || die "плагин внутри скрипта повреждён"
-    [ -f "$WORK/plugin/$PLUGIN/main.py" ] || die "плагин внутри скрипта повреждён"
+    plugin_payload | base64 -d | tar -xzf - -C "$WORK/plugin" || die "$(L "the plugin inside this script is damaged" "плагин внутри скрипта повреждён")"
+    [ -f "$WORK/plugin/$PLUGIN/main.py" ] || die "$(L "the plugin inside this script is damaged" "плагин внутри скрипта повреждён")"
     sudo mkdir -p "$HB/plugins"
     sudo rm -rf "$PLUG"
     sudo cp -a "$WORK/plugin/$PLUGIN" "$PLUG"
     sudo chown -R root:root "$PLUG"
-    sudo systemctl restart plugin_loader || warn "не удалось перезапустить Decky Loader"
-    ok "Плагин установлен"
+    sudo systemctl restart plugin_loader || warn "$(L "could not restart Decky Loader" "не удалось перезапустить Decky Loader")"
+    ok "$(L "Plugin installed" "Плагин установлен")"
 }
 
 install_shortcut() {
     mkdir -p "$SHARE" "$HOME/.local/share/applications"
     cat >"$GUI" <<EOF
 #!/usr/bin/env bash
-# Окно Throne. Пока оно открыто, служба плагина Decky остановлена: у них общие профили.
+# The Throne window. While it is open, the Decky plugin's service is stopped: they share profiles.
 APP="$APP"
 UNIT="$UNIT"
 if systemctl is-active --quiet "\$UNIT"; then
     systemctl stop "\$UNIT" 2>/dev/null || pkexec systemctl stop "\$UNIT" || exit 1
 fi
 "\$APP/Throne" -appdata "\$@"
-# окно закрыли (Программа → Выход): VPN снова в руках плагина
+# window closed (Program → Exit): the plugin runs the VPN again
 systemctl start "\$UNIT" 2>/dev/null || true
 EOF
     chmod 755 "$GUI"
@@ -203,7 +214,8 @@ EOF
 [Desktop Entry]
 Type=Application
 Name=Throne
-Comment=Подписки и серверы для Throne VPN в игровом режиме
+Comment=Subscriptions and servers for Throne VPN in Game Mode
+Comment[ru]=Подписки и серверы для Throne VPN в игровом режиме
 Exec=$GUI
 Icon=$APP/Throne.png
 Terminal=false
@@ -214,28 +226,28 @@ EOF
         install -m 755 "$WORK/$DESKTOP_FILE" "$HOME/Desktop/$DESKTOP_FILE"
         command -v gio >/dev/null && gio set "$HOME/Desktop/$DESKTOP_FILE" metadata::trusted true 2>/dev/null || true
     fi
-    ok "Ярлык «Throne» добавлен в меню и на рабочий стол"
+    ok "$(L "“Throne” shortcut added to the menu and the desktop" "Ярлык «Throne» добавлен в меню и на рабочий стол")"
 }
 
 wait_service() {
-    say "Жду, пока Decky запустит службу Throne…"
+    say "$(L "Waiting for Decky to start the Throne service…" "Жду, пока Decky запустит службу Throne…")"
     for _ in $(seq 1 60); do
         if systemctl is-active --quiet "$UNIT"; then
-            ok "Служба Throne работает"
+            ok "$(L "The Throne service is running" "Служба Throne работает")"
             return
         fi
         sleep 1
     done
-    warn "Служба ещё не запустилась — плагин запустит её сам. Журнал: journalctl -u $UNIT"
+    warn "$(L "The service has not started yet; the plugin will start it. Log: journalctl -u $UNIT" "Служба ещё не запустилась — плагин запустит её сам. Журнал: journalctl -u $UNIT")"
 }
 
 open_gui() {
-    cat <<'EOF'
+    if [ -n "$RU" ]; then
+        cat <<'EOF'
 
   Сейчас откроется окно Throne. Как добавить подписку:
     1. Скопируйте ссылку на подписку (https://…).
-    2. В окне Throne нажмите Ctrl+V
-       (или «Программа» → «Добавить профиль из буфера обмена»).
+    2. В окне Throne нажмите Ctrl+V.
     3. Выберите «Создать новую группу подписки» и нажмите OK.
     4. Закройте Throne через «Программа» → «Выход» (крестик только сворачивает в трей).
 
@@ -243,7 +255,21 @@ open_gui() {
   → включите VPN. Окно Throne потом открывается ярлыком «Throne».
 
 EOF
-    # отдельный сеанс: окно и перезапуск службы переживут закрытие Konsole
+    else
+        cat <<'EOF'
+
+  The Throne window opens now. To add your subscription:
+    1. Copy the subscription link (https://…).
+    2. Press Ctrl+V in the Throne window.
+    3. Choose “Create new subscription group” and press OK.
+    4. Close Throne with Program → Exit (the X button only hides it in the tray).
+
+  Then go to Game Mode: the “…” button → Decky tab → “Throne VPN” → turn the VPN on.
+  Later, open the Throne window with the “Throne” shortcut.
+
+EOF
+    fi
+    # a session of its own: the window and the service restart outlive Konsole
     if command -v setsid >/dev/null; then
         setsid -f "$GUI" >/dev/null 2>&1 </dev/null
     else
@@ -253,7 +279,7 @@ EOF
 
 uninstall() {
     ensure_sudo
-    say "Удаляю плагин и службу Throne…"
+    say "$(L "Removing the plugin and the Throne service…" "Удаляю плагин и службу Throne…")"
     sudo systemctl disable --now "$UNIT" 2>/dev/null || true
     sudo rm -f "/etc/systemd/system/$UNIT" /etc/polkit-1/rules.d/49-decky-throne.rules
     sudo systemctl daemon-reload
@@ -261,7 +287,7 @@ uninstall() {
     sudo systemctl restart plugin_loader 2>/dev/null || true
     rm -rf "$SHARE"
     rm -f "$HOME/.local/share/applications/$DESKTOP_FILE" "$HOME/Desktop/$DESKTOP_FILE"
-    ok "Готово. Профили и подписки остались в ~/.config/Throne (удалите сами, если не нужны)."
+    ok "$(L "Done. Profiles and subscriptions are still in ~/.config/Throne (delete them yourself if you do not need them)." "Готово. Профили и подписки остались в ~/.config/Throne (удалите сами, если не нужны).")"
 }
 
 main() {
@@ -269,9 +295,9 @@ main() {
     case "${1:-}" in
         --uninstall) uninstall; return ;;
         "" ) ;;
-        *) die "неизвестный параметр: $1" ;;
+        *) die "$(L "unknown option: $1" "неизвестный параметр: $1")" ;;
     esac
-    say "Throne VPN для Steam Deck — установка (плагин $PLUGIN_VERSION)"
+    say "$(L "Throne VPN for Steam Deck: installing (plugin $PLUGIN_VERSION)" "Throne VPN для Steam Deck — установка (плагин $PLUGIN_VERSION)")"
     ensure_sudo
     install_decky
     install_throne

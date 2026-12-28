@@ -39,6 +39,11 @@ API_PORT = 9096  # not Throne's default 9095, so a desktop Throne with its API o
 UNIT_NAME = "decky-throne.service"
 UNIT_PATH = f"/etc/systemd/system/{UNIT_NAME}"
 GITHUB_REPO = "throneproj/Throne"
+PLUGIN_REPO = "solidkeffir/decky-throne"
+PLUGIN_ASSET_RE = re.compile(r"^decky-throne-v?(?P<ver>[0-9][0-9.]*)\.zip$")
+PLUGIN_FOLDER = "decky-throne"  # the top folder of the plugin ZIP
+PLUGIN_FILES = ("plugin.json", "package.json", "main.py", "dist/index.js", "py_modules/throne_api.py")
+UPDATE_CHECK_EVERY = 24 * 3600
 ASSET_RE = re.compile(r"^Throne-(?P<ver>[0-9][^-]*)-linux-amd64\.zip$")
 USER_AGENT = "decky-throne"
 POLKIT_PATH = "/etc/polkit-1/rules.d/49-decky-throne.rules"
@@ -62,7 +67,17 @@ KEY_FILE = os.path.join(DATA_DIR, "config", "api.key")
 VERSION_FILE = os.path.join(APP_DIR, ".decky-version")
 SETTINGS_FILE = os.path.join(SETTINGS_DIR, "settings.json")
 
+PLUGIN_DIR = decky.DECKY_PLUGIN_DIR
+
 DEFAULT_SETTINGS = {"autoconnect": False}
+
+# What resolvectl asks polkit for when Throne's core points systemd-resolved at the tunnel.
+# The core runs as deck, and all of these need an admin password by default: in Game Mode
+# nobody can type it, so system DNS would silently stay outside the VPN.
+RESOLVED_ACTIONS = (
+    "set-dns-servers", "set-domains", "set-default-route", "set-dns-over-tls",
+    "revert", "flush-caches", "reset-server-features",
+)
 
 # Decky is a PyInstaller bundle: its LD_LIBRARY_PATH points at its own libs and
 # breaks system binaries (systemctl, journalctl) started from here.
@@ -105,7 +120,10 @@ def _ssl_context():
 
 
 def _version_key(v: str) -> tuple:
-    return tuple(int(x) if x.isdigit() else 0 for x in re.split(r"[.\-]", v))
+    parts = [int(x) if x.isdigit() else 0 for x in re.split(r"[.\-]", v.strip().lstrip("vV"))]
+    while parts and parts[-1] == 0:
+        parts.pop()  # 1.4 == 1.4.0
+    return tuple(parts)
 
 
 def _err(code: str, message: str = "", status: int = 0) -> dict:
@@ -222,8 +240,9 @@ class Plugin:
 
     def _polkit_text(self) -> str:
         return (
-            "// Written by the Decky plugin decky-throne: the desktop Throne shortcut\n"
-            "// stops the service while the Throne window is open, without a password.\n"
+            "// Written by the Decky plugin decky-throne. The desktop Throne shortcut stops\n"
+            "// the service while the Throne window is open, and Throne's core points\n"
+            "// systemd-resolved at the tunnel, both without a password.\n"
             "polkit.addRule(function(action, subject) {\n"
             '    if (action.id == "org.freedesktop.systemd1.manage-units" &&\n'
             f'        action.lookup("unit") == "{UNIT_NAME}" &&\n'
@@ -232,6 +251,10 @@ class Plugin:
             '        if (verb == "start" || verb == "stop" || verb == "restart") {\n'
             "            return polkit.Result.YES;\n"
             "        }\n"
+            "    }\n"
+            f"    var resolved = {json.dumps(['org.freedesktop.resolve1.' + a for a in RESOLVED_ACTIONS])};\n"
+            f'    if (resolved.indexOf(action.id) >= 0 && subject.user == "{DECK_USER}") {{\n'
+            "        return polkit.Result.YES;\n"
             "    }\n"
             "});\n"
         )
@@ -315,25 +338,25 @@ class Plugin:
 
     # --------------------------------------------------------------- download
 
-    def _github_latest(self) -> dict:
+    def _github_latest(self, repo: str = GITHUB_REPO, asset_re: re.Pattern = ASSET_RE) -> dict:
         req = urllib.request.Request(
-            f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest",
+            f"https://api.github.com/repos/{repo}/releases/latest",
             headers={"User-Agent": USER_AGENT, "Accept": "application/vnd.github+json"},
         )
         with urllib.request.urlopen(req, timeout=20, context=_ssl_context()) as r:
             rel = json.load(r)
         for a in rel.get("assets", []):
-            m = ASSET_RE.match(a.get("name", ""))
+            m = asset_re.match(a.get("name", ""))
             if m:
                 digest = a.get("digest") or ""
                 return {
-                    "version": rel.get("tag_name") or m.group("ver"),
+                    "version": (rel.get("tag_name") or m.group("ver")).lstrip("vV"),
                     "name": a["name"],
                     "url": a["browser_download_url"],
                     "size": int(a.get("size") or 0),
                     "sha256": digest[7:] if digest.startswith("sha256:") else "",
                 }
-        raise RuntimeError("the latest Throne release has no linux-amd64 ZIP")
+        raise RuntimeError(f"the latest release of {repo} has no fitting ZIP")
 
     def _download(self, url: str, dest: str, size_hint: int) -> str:
         """Download to dest, emitting progress; returns the sha256 hex."""
@@ -379,8 +402,8 @@ class Plugin:
         return h.hexdigest()
 
     @staticmethod
-    def _extract(zip_path: str, dest: str) -> None:
-        """Extract the Throne/ folder of the ZIP into dest, keeping modes and symlinks."""
+    def _extract(zip_path: str, dest: str, folder: str = "Throne") -> None:
+        """Extract one top folder of the ZIP into dest, root-owned, keeping modes and symlinks."""
         if os.path.exists(dest):
             shutil.rmtree(dest)
         os.makedirs(dest, mode=0o755)
@@ -388,9 +411,9 @@ class Plugin:
         with zipfile.ZipFile(zip_path) as z:
             for info in z.infolist():
                 name = info.filename
-                if not name.startswith("Throne/"):
+                if not name.startswith(folder + "/"):
                     continue
-                rel = name[len("Throne/"):]
+                rel = name[len(folder) + 1:]
                 if not rel:
                     continue
                 parts = rel.rstrip("/").split("/")
@@ -421,9 +444,6 @@ class Plugin:
                 os.lchown(p, 0, 0)
             os.chown(root, 0, 0)
             os.chmod(root, 0o755)
-        for b in ("Throne", "ThroneCore"):
-            if not os.access(os.path.join(dest, b), os.X_OK):
-                raise RuntimeError(f"{b} is missing from the ZIP")
 
     def _install_blocking(self, prefer_local: bool) -> dict:
         os.makedirs(RUNTIME_DIR, exist_ok=True)
@@ -464,6 +484,9 @@ class Plugin:
             new_dir = APP_DIR + ".new"
             old_dir = APP_DIR + ".old"
             self._extract(zip_path, new_dir)
+            for b in ("Throne", "ThroneCore"):
+                if not os.access(os.path.join(new_dir, b), os.X_OK):
+                    raise RuntimeError(f"{b} is missing from the ZIP")
             with open(os.path.join(new_dir, ".decky-version"), "w", encoding="utf-8") as f:
                 f.write(version + "\n")
 
@@ -485,6 +508,7 @@ class Plugin:
             if status is None:
                 return _err("api_timeout", "Throne started but its API did not answer")
             self._first_setup(status)
+            self._updates["throne"] = ""
             decky.logger.info(f"Throne {version} installed from {source}")
             return {"ok": True, "version": version, "source": source}
         except Exception as e:  # noqa: BLE001
@@ -516,6 +540,112 @@ class Plugin:
         s["tun_initialized"] = True
         self._save_settings(s)
 
+    # ---------------------------------------------------------- plugin update
+
+    def _check_updates(self) -> dict:
+        """Look both releases up on GitHub and remember what is newer than here."""
+        errors = []
+        try:
+            latest = self._github_latest()["version"]
+            cur = self._installed_version()
+            self._updates["throne"] = latest if cur and _version_key(latest) > _version_key(cur) else ""
+        except Exception as e:  # noqa: BLE001
+            errors.append(f"Throne: {e}")
+        try:
+            latest = self._github_latest(PLUGIN_REPO, PLUGIN_ASSET_RE)["version"]
+            newer = _version_key(latest) > _version_key(decky.DECKY_PLUGIN_VERSION)
+            self._updates["plugin"] = latest if newer else ""
+        except Exception as e:  # noqa: BLE001
+            errors.append(f"plugin: {e}")
+        if errors:
+            decky.logger.warning("update check: " + "; ".join(errors))
+        if len(errors) == 2:
+            return _err("github_failed", "; ".join(errors))
+        return {"ok": True, **self._updates}
+
+    def _verify_plugin(self, path: str, version: str) -> None:
+        """Raise unless path holds a complete plugin of this version that Python can parse."""
+        for f in PLUGIN_FILES:
+            if not os.path.isfile(os.path.join(path, f)):
+                raise RuntimeError(f"{f} is missing from the ZIP")
+        with open(os.path.join(path, "package.json"), "r", encoding="utf-8") as f:
+            got = json.load(f).get("version", "")
+        if _version_key(got) != _version_key(version):
+            raise RuntimeError(f"the ZIP holds version {got}, not {version}")
+        with open(os.path.join(path, "plugin.json"), "r", encoding="utf-8") as f:
+            json.load(f)
+        for f in ("main.py", "py_modules/throne_api.py"):
+            with open(os.path.join(path, f), "r", encoding="utf-8") as src:
+                compile(src.read(), f, "exec")
+
+    def _update_plugin_blocking(self) -> dict:
+        """Replace this plugin with its latest release. Throne itself keeps running."""
+        os.makedirs(RUNTIME_DIR, exist_ok=True)
+        tmp_zip = os.path.join(RUNTIME_DIR, "plugin.zip")
+        new_dir = os.path.join(RUNTIME_DIR, "plugin.new")
+        old_dir = os.path.join(RUNTIME_DIR, "plugin.old")
+        try:
+            try:
+                rel = self._github_latest(PLUGIN_REPO, PLUGIN_ASSET_RE)
+            except Exception as e:  # noqa: BLE001
+                return _err("github_failed", str(e))
+            if _version_key(rel["version"]) <= _version_key(decky.DECKY_PLUGIN_VERSION):
+                self._updates["plugin"] = ""
+                return {"ok": True, "updated": False, "version": decky.DECKY_PLUGIN_VERSION}
+            # This code will run as root, so unlike Throne's ZIP it never goes in unchecked.
+            if not rel["sha256"]:
+                return _err("checksum_mismatch", "the release has no SHA-256")
+            try:
+                digest = self._download(rel["url"], tmp_zip, rel["size"])
+            except Exception as e:  # noqa: BLE001
+                return _err("plugin_update_failed", str(e))
+            if digest != rel["sha256"]:
+                return _err("checksum_mismatch", f"SHA-256 {digest} != {rel['sha256']}")
+            self._extract(tmp_zip, new_dir, PLUGIN_FOLDER)
+            self._verify_plugin(new_dir, rel["version"])
+            shutil.rmtree(old_dir, ignore_errors=True)
+            os.rename(PLUGIN_DIR, old_dir)
+            try:
+                os.rename(new_dir, PLUGIN_DIR)
+            except OSError:
+                os.rename(old_dir, PLUGIN_DIR)
+                raise
+            self._updates["plugin"] = ""
+            decky.logger.info(f"plugin updated {decky.DECKY_PLUGIN_VERSION} -> {rel['version']}")
+            return {"ok": True, "updated": True, "version": rel["version"]}
+        except Exception as e:  # noqa: BLE001
+            decky.logger.exception("plugin update failed")
+            return _err("plugin_update_failed", str(e))
+        finally:
+            shutil.rmtree(new_dir, ignore_errors=True)
+            if os.path.exists(tmp_zip):
+                os.remove(tmp_zip)
+            self._emit("throne_progress", {"stage": "done"})
+
+    async def _restart_loader(self) -> None:
+        await asyncio.sleep(2)  # let the panel show the result first
+        r = await self._blocking(lambda: _systemctl("--no-block", "restart", "plugin_loader"))
+        if r.returncode != 0:
+            decky.logger.warning(f"plugin_loader restart: {r.stderr.strip()}")
+
+    async def update_plugin(self) -> dict:
+        if self._busy:
+            return _err("busy", self._busy)
+        self._busy = "plugin"
+        try:
+            r = await self._blocking(self._update_plugin_blocking)
+        finally:
+            self._busy = ""
+        if r.get("updated"):
+            self._restart_task = asyncio.get_running_loop().create_task(self._restart_loader())
+        return r
+
+    async def _update_loop(self):
+        await asyncio.sleep(60)  # after a boot: let Wi-Fi and the VPN come up
+        while True:
+            r = await self._blocking(self._check_updates)
+            await asyncio.sleep(UPDATE_CHECK_EVERY if r["ok"] else 3600)
+
     # ---------------------------------------------------------- frontend API
 
     async def get_state(self) -> dict:
@@ -532,6 +662,8 @@ class Plugin:
                 "busy": self._busy,
                 "settings": self._load_settings(),
                 "gui": installed and self._gui_running(),
+                "plugin_version": decky.DECKY_PLUGIN_VERSION,
+                "updates": dict(self._updates),
             }
             if installed:
                 try:
@@ -567,19 +699,8 @@ class Plugin:
             self._busy = ""
 
     async def check_update(self) -> dict:
-        def work():
-            try:
-                rel = self._github_latest()
-            except Exception as e:  # noqa: BLE001
-                return _err("github_failed", str(e))
-            cur = self._installed_version()
-            return {
-                "ok": True,
-                "installed": cur,
-                "latest": rel["version"],
-                "update": bool(cur) and _version_key(rel["version"]) > _version_key(cur),
-            }
-        return await self._blocking(work)
+        """{ok, throne, plugin}: the newer versions, or empty strings."""
+        return await self._blocking(self._check_updates)
 
     async def local_zip(self) -> str:
         found = await self._blocking(self._local_zip)
@@ -667,7 +788,7 @@ class Plugin:
                 if status is not None:
                     self._first_setup(status)
             await self._blocking(boot)
-        self.loop.create_task(self._watch())
+        self._tasks = [self.loop.create_task(self._watch()), self.loop.create_task(self._update_loop())]
 
     async def _watch(self):
         """Start the service again once the desktop window is gone: leaving Desktop Mode
@@ -711,4 +832,5 @@ class Plugin:
 
     def __init__(self):  # api_version 2: Decky makes one instance
         self._busy = ""
+        self._updates = {"throne": "", "plugin": ""}
         self.loop = None

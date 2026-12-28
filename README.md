@@ -57,13 +57,13 @@ Common search terms: **Steam Deck VPN**, **VPN Steam Deck**, **SteamOS VPN**, **
 
 ## Latest Release
 
-Latest stable build: **[v0.1.0](https://github.com/solidkeffir/decky-throne/releases/latest)**
+Latest stable build: **[v0.2.0](https://github.com/solidkeffir/decky-throne/releases/latest)**
 
-- Installer: `throne-deck-install.sh` (~45 KB, the Decky plugin is inside)
+- Installer: `install-throne-vpn.desktop` (double click) or `throne-deck-install.sh` (Konsole)
 - Throne itself is downloaded from [throneproj/Throne releases](https://github.com/throneproj/Throne/releases)
   at install time and checked against the release SHA-256
 
-> First release: it has not been tested on real Steam Deck hardware yet.
+> Early version: it has not been tested on real Steam Deck hardware yet.
 > Reports in [Issues](https://github.com/solidkeffir/decky-throne/issues) are very welcome.
 
 ---
@@ -72,7 +72,9 @@ Latest stable build: **[v0.1.0](https://github.com/solidkeffir/decky-throne/rele
 
 | File | Description |
 |------|-------------|
-| `throne-deck-install.sh` | One-file installer (~45 KB). Installs Decky Loader if missing, the latest Throne, the bundled Decky plugin and a Throne desktop shortcut |
+| `install-throne-vpn.desktop` | Double-click launcher: downloads `throne-deck-install.sh` and runs it |
+| `throne-deck-install.sh` | One-file installer (~60 KB). Installs Decky Loader if missing, the latest Throne, the bundled Decky plugin and a Throne desktop shortcut |
+| `decky-throne-<version>.zip` | The Decky plugin alone, for **Install Plugin from ZIP** in Decky. The plugin also updates itself from this file |
 
 ---
 
@@ -88,22 +90,21 @@ Latest stable build: **[v0.1.0](https://github.com/solidkeffir/decky-throne/rele
 
 ## Installation
 
-### 1. Download the installer in Desktop Mode
+### 1. Run the installer in Desktop Mode
 
-Open **Konsole** and run:
+**With a double click:** download
+[install-throne-vpn.desktop](https://github.com/solidkeffir/decky-throne/releases/latest/download/install-throne-vpn.desktop) in the browser on the Deck,
+double-click it in **Downloads** and allow it to run.
+
+**Or in Konsole:**
 
 ```bash
 curl -L -o ~/throne-deck-install.sh \
   https://github.com/solidkeffir/decky-throne/releases/latest/download/throne-deck-install.sh
-```
-
-### 2. Run the installer
-
-```bash
 bash ~/throne-deck-install.sh
 ```
 
-The installer automatically:
+The installer (in English or Russian, like your system):
 
 - Asks for the `sudo` password (offers to set one if `deck` has none)
 - Installs [Decky Loader](https://decky.xyz) with its official installer, if it is not installed
@@ -115,20 +116,24 @@ The installer automatically:
 - Adds a **Throne** shortcut to the application menu and the desktop
 - Opens the Throne window
 
-Running the script again updates Throne and the plugin.
+Running it again updates Throne and the plugin; the plugin can also do that itself (see below).
 
-### 3. Add your subscription
+**Without Desktop Mode**, if you already have Decky Loader: enable developer mode in Decky's settings,
+then **Developer → Install Plugin from ZIP** with `decky-throne-<version>.zip`. The plugin downloads
+Throne itself. This way there is no Throne shortcut in Desktop Mode.
+
+### 2. Add your subscription
 
 In the Throne window:
 
 1. Copy your subscription link (`https://…`).
-2. Press **Ctrl+V** (or **Program → Add profile from clipboard**).
+2. Press **Ctrl+V** in the window.
 3. Choose **Create new subscription group** and press **OK**.
 4. Quit Throne with **Program → Exit** (the window's close button only hides it to the tray).
 
 Profiles are saved to `~/.config/Throne/` and are shared with Game Mode.
 
-### 4. Use the Decky plugin in Game Mode
+### 3. Use the Decky plugin in Game Mode
 
 Return to Game Mode, press the `···` button, open **Decky**, then **Throne VPN** and turn the VPN on.
 
@@ -179,11 +184,12 @@ thronectl disconnect
 
 | Symptom | What to do |
 |---------|------------|
-| Subscription update fails with 404 / "No profiles found" | Your provider may limit devices and require a device ID. In the Throne window: **Settings → Basic Settings → Subscription → Enable sending HWID, device model, and OS version when updating subscription** (off by default in Throne; if you do not see it, switch **Settings → Basic Settings → Style → Interface** to **Advanced**), then update the group. Some providers also need a specific **User Agent** there (`Happ/1.0`, `sing-box`, `ClashMeta`) |
+| The subscription does not load: the plugin mentions a device ID, or 404 / "No profiles found" | Your provider limits devices and wants a device ID (HWID). Open the **Throne** window in Desktop Mode, update the subscription there and press **Send HWID for this subscription**. In older Throne versions: **Settings → Basic Settings → Subscription → Enable sending HWID, device model, and OS version when updating subscription**. Some providers also need a specific **User Agent** there (`Happ/1.0`, `sing-box`, `ClashMeta`) |
 | VLESS + Reality fails with `reality verification failed` | Xray 26.9.9+ servers require the X25519MLKEM768 key exchange, which the Reality client of sing-box lacks. Throne runs Reality on its bundled **Xray** core by default: keep **Settings → Basic Settings → Core → Xray VLESS Preference** at **XHTTP And Reality** (or **All VLESS**), update the subscription and check that the profile type is `VLESS (Xray)`. See [Throne docs](https://throneproj.github.io/advanced/xray/#reality) |
 | Plugin says "The Throne window is open" | Quit the window with **Program → Exit** in Desktop Mode |
 | Plugin says the service is not running | Press **Restart Throne**, or check `journalctl -u decky-throne -n 100` |
 | TUN conflict | Another VPN (or another Throne) holds TUN: stop it, then reconnect |
+| Plugin says the kill switch cannot work | Throne's kill switch needs a root core, and here Throne runs as `deck`, so with it on Throne refuses to connect. Press **Turn off the kill switch** in the plugin |
 
 ---
 
@@ -218,6 +224,7 @@ thronectl disconnect
 | Decky's `LD_LIBRARY_PATH` breaks `systemctl` and `journalctl` | Subprocesses run with a clean environment |
 | HTTPS downloads fail with Decky's bundled Python | `certifi` from Decky, then the SteamOS CA bundle |
 | Game Mode has no paste | **Paste** in the plugin falls back to `~/throne.txt` |
+| `resolvectl` asks for an admin password to point system DNS at the tunnel, and Game Mode has nobody to type it | The polkit rule lets `deck` change the DNS settings of systemd-resolved without a password |
 | A desktop Throne with its API on would clash on port 9095 | The service listens on `127.0.0.1:9096` |
 | VPN drops when Decky restarts | Throne is a separate service; the plugin only talks to it |
 
@@ -229,7 +236,7 @@ loads it, so they come back even if an update resets `/etc`.
 
 ---
 
-## Decky Plugin (v0.1.0)
+## Decky Plugin (v0.2.0)
 
 The plugin adds VPN control to the Quick Access menu (the `···` button).
 
@@ -244,7 +251,11 @@ The plugin adds VPN control to the Quick Access menu (the `···` button).
 - **Routing profile** selector
 - **TUN** (all traffic) or proxy-only mode on `127.0.0.1:2080`
 - **Connect when the Deck starts**
-- **Log viewer**, **Restart Throne**, **Update Throne** (checks GitHub, verifies SHA-256)
+- **Automatic subscription updates** every 6, 12 or 24 hours
+- **Updates of the plugin and Throne** with one button: the plugin asks GitHub once a day and installs
+  only files whose SHA-256 matches the release. Updating the plugin does not drop the VPN
+- **Log viewer** and **Restart Throne**
+- Explains why a subscription did not load (device ID, device limit)
 - Installs Throne by itself if it is missing
 - Shows a hint when the Throne window is open in Desktop Mode
 - English and Russian interface
@@ -272,7 +283,7 @@ is a Throne API request, so the desktop window and Game Mode always agree.
 | Client | Hiddify (Flutter) | [Throne](https://github.com/throneproj/Throne) (Qt) |
 | Game Mode control | `HiddifyCli` + generated sing-box config | Throne's official headless mode + Throne API |
 | TUN privileges | `setcap` + passwordless sudoers entry | ambient capabilities of a systemd service |
-| Installer | self-extracting `.bin` (~51 MB) | `.sh` (~45 KB), Throne downloaded and SHA-256 checked |
+| Installer | self-extracting `.bin` (~51 MB) | `.sh` (~60 KB), Throne downloaded and SHA-256 checked |
 | Server list in Game Mode | parsed from the generated config | Throne's profiles with latency, best server |
 
 ---
@@ -282,13 +293,16 @@ is a Throne API request, so the desktop window and Game Mode always agree.
 ```bash
 npm install
 ./build.sh
-# Output: out/throne-deck-install.sh (the plugin is embedded)
+# Output in out/: throne-deck-install.sh, install-throne-vpn.desktop, decky-throne-<version>.zip
 ```
 
 Tests:
 
 ```bash
 python3 tests/test_protocol.py                 # Throne API wire protocol vs official vectors
+python3 tests/test_update.py                   # the plugin's own update
+python3 tests/test_installer.py                # installer syntax and languages
+node tests/test_panel.mjs                      # the built panel against a fake Decky (add "ru" for Russian)
 python3 tests/smoke_fake.py /path/to/fake.key  # plugin backend vs fakethrone from Throne-api
 ```
 

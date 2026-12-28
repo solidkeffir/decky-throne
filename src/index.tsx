@@ -62,6 +62,8 @@ interface Status {
   inbound: { enabled: boolean; address: string; port: number };
   version: string;
   capabilities: { tun: boolean | null; kill_switch: boolean; headless: boolean };
+  kill_switch?: "off" | "arming" | "armed" | "failed";
+  kill_switch_error?: string | null;
   restart_needed: boolean;
   degraded: string | null;
 }
@@ -76,6 +78,8 @@ interface PluginState {
   busy: string;
   settings: { autoconnect: boolean };
   gui: boolean;
+  plugin_version: string;
+  updates: { throne: string; plugin: string };
 }
 
 type ApiResult = { ok: true; status: number; body: any } | { ok: false; code: string; message: string; status: number };
@@ -93,6 +97,7 @@ const getState = callable<[], PluginState>("get_state");
 const apiCall = callable<[string, string, any, any, number], ApiResult>("api");
 const install = callable<[boolean], Result>("install");
 const checkUpdate = callable<[], Result>("check_update");
+const updatePlugin = callable<[], Result>("update_plugin");
 const localZip = callable<[], string>("local_zip");
 const service = callable<[string], Result>("service");
 const setSetting = callable<[string, any], Result>("set_setting");
@@ -119,6 +124,16 @@ function toastError(e: unknown) {
 function toastResult(r: Result, okText: string) {
   if (r.ok) toaster.toast({ title: t.title, body: okText });
   else toaster.toast({ title: t.title, body: errText(r.code || "error", r.message || "") });
+}
+
+/** Why a subscription did not load, in words that say what to do. */
+function subProblem(message: string): string {
+  if (/device limit/i.test(message)) return t.subDeviceLimit;
+  if (/blocked this device/i.test(message)) return t.subDeviceBlocked;
+  if (/HWID/i.test(message)) return t.subNeedsHwid;
+  // Throne before 1.4.7 and panels that just hide the subscription
+  if (/\b(403|404)\b|no usable profile/i.test(message)) return `${errText("fetch_failed", message)}. ${t.subMaybeHwid}`;
+  return errText("fetch_failed", message);
 }
 
 // ------------------------------------------------------------- format
@@ -166,7 +181,7 @@ function useOnce() {
 
 // --------------------------------------------------------------- modals
 
-function AddModal({ closeModal, onAdded }: { closeModal?: () => void; onAdded: (groupId: number) => void }) {
+function AddModal({ closeModal, onAdded }: { closeModal?: () => void; onAdded: (groupId: number, problem?: string) => void }) {
   const [text, setText] = useState("");
   const [name, setName] = useState("");
   const [importRoute, setImportRoute] = useState(true);
@@ -204,9 +219,9 @@ function AddModal({ closeModal, onAdded }: { closeModal?: () => void; onAdded: (
           75,
         );
         const u = r.update;
-        if (u && u.ok === false) toaster.toast({ title: t.title, body: errText("fetch_failed", u.error || "") });
-        else toaster.toast({ title: t.title, body: `${t.added}: ${r.group.name} (${r.group.profile_count})` });
-        onAdded(r.group.id);
+        const problem = u && u.ok === false ? subProblem(u.error || "") : "";
+        toaster.toast({ title: t.title, body: problem || `${t.added}: ${r.group.name} (${r.group.profile_count})` });
+        onAdded(r.group.id, problem);
       } else {
         const groups = (await api<{ groups: Group[] }>("GET", "/v1/groups")).groups;
         let g = groups.find((x) => !x.subscription && !x.archived && x.name === t.linksGroup);
@@ -356,7 +371,8 @@ function Content() {
   const [groupId, setGroupId] = useState<number>(() => Number(localStorage.getItem(LS_GROUP) ?? -1));
   const [live, setLive] = useState<{ up: number; down: number } | null>(null);
   const [action, setAction] = useState("");
-  const [update, setUpdate] = useState<Result | null>(null);
+  const [problem, setProblem] = useState<{ group: number; text: string } | null>(null);
+  const [autoUpdate, setAutoUpdate] = useState<number | null>(null);
   const once = useOnce();
   const mounted = useRef(true);
 
@@ -390,6 +406,12 @@ function Content() {
       });
     } catch {
       /* shown through state.api */
+    }
+    try {
+      const r = await api<{ settings: { sub_auto_update?: number } }>("GET", "/v1/settings");
+      if (mounted.current) setAutoUpdate(r.settings.sub_auto_update ?? null);
+    } catch {
+      if (mounted.current) setAutoUpdate(null);
     }
   }, []);
 
@@ -489,12 +511,31 @@ function Content() {
 
   const updateSub = () =>
     act("update", async () => {
-      const r = await api<{ group: Group; update: any }>("POST", `/v1/groups/${groupId}/update`, { timeout: 60 }, 75);
-      const u = r.update;
-      if (u?.ok) toaster.toast({ title: group?.name ?? t.title, body: t.updated(u.added, u.updated, u.removed) });
-      else if (u) toaster.toast({ title: group?.name ?? t.title, body: errText("fetch_failed", u.error || "") });
+      const gid = groupId;
+      const failed = (message: string) => {
+        const text = subProblem(message);
+        setProblem({ group: gid, text });
+        toaster.toast({ title: group?.name ?? t.title, body: text });
+      };
+      try {
+        const r = await api<{ group: Group; update: any }>("POST", `/v1/groups/${gid}/update`, { timeout: 60 }, 75);
+        const u = r.update;
+        if (u?.ok) {
+          setProblem(null);
+          toaster.toast({ title: group?.name ?? t.title, body: t.updated(u.added, u.updated, u.removed) });
+        } else if (u) failed(u.error || "");
+      } catch (e) {
+        if (!(e instanceof ApiError) || e.code !== "fetch_failed") throw e;
+        failed(e.message);
+      }
       await loadLists();
-      await loadProfiles(groupId);
+      await loadProfiles(gid);
+    });
+
+  const changeSetting = (name: string, value: unknown) =>
+    act("setting", async () => {
+      await api("PUT", "/v1/settings", { settings: { [name]: value } }, 30);
+      await loadLists();
     });
 
   const deleteGroup = () => {
@@ -520,8 +561,9 @@ function Content() {
   const openAdd = () =>
     showModal(
       <AddModal
-        onAdded={(gid) => {
+        onAdded={(gid, text) => {
           setGroupId(gid);
+          setProblem(text ? { group: gid, text } : null);
           loadLists();
           loadProfiles(gid);
         }}
@@ -549,21 +591,54 @@ function Content() {
     act("check", async () => {
       const r = await checkUpdate();
       if (!r.ok) throw new ApiError(r.code || "error", r.message || "");
-      setUpdate(r);
-      if (!r.update) toaster.toast({ title: t.title, body: t.upToDate(r.installed) });
+      if (!r.throne && !r.plugin) toaster.toast({ title: t.title, body: t.upToDate });
     });
 
-  const doUpdate = () =>
+  const doUpdateThrone = () =>
     act("install", async () => {
       const r = await install(false);
       toastResult(r, `${t.installed}: ${r.version ?? ""}`);
-      setUpdate(null);
+    });
+
+  const doUpdatePlugin = () =>
+    act("plugin", async () => {
+      const r = await updatePlugin();
+      toastResult(r, r.updated ? t.pluginUpdated(r.version) : t.upToDate);
     });
 
   // ------------------------------------------------------------- render
 
   if (!state) return null;
-  if (!state.installed) return <InstallSection state={state} refresh={refresh} />;
+
+  const updates = (state.updates.plugin || (state.installed && state.updates.throne)) && (
+    <PanelSection title={t.updates}>
+      {state.updates.plugin && (
+        <PanelSectionRow>
+          <ButtonItem layout="below" description={t.updatePluginDesc} disabled={!!action || !!state.busy} onClick={doUpdatePlugin}>
+            {action === "plugin" ? t.installing : t.updatePlugin(state.plugin_version, state.updates.plugin)}
+          </ButtonItem>
+        </PanelSectionRow>
+      )}
+      {state.installed && state.updates.throne && (
+        <PanelSectionRow>
+          <ButtonItem layout="below" description={t.updateThroneDesc} disabled={!!action || !!state.busy} onClick={doUpdateThrone}>
+            {action === "install" ? t.installing : t.updateThrone(state.version, state.updates.throne)}
+          </ButtonItem>
+        </PanelSectionRow>
+      )}
+    </PanelSection>
+  );
+
+  if (!state.installed)
+    return (
+      <>
+        {updates}
+        <InstallSection state={state} refresh={refresh} />
+      </>
+    );
+
+  const autoUpdateOptions = [0, 360, 720, 1440];
+  if (autoUpdate !== null && !autoUpdateOptions.includes(autoUpdate)) autoUpdateOptions.push(autoUpdate);
 
   const footer = (
     <PanelSection title={t.settings}>
@@ -586,6 +661,17 @@ function Content() {
           onChange={(v) => setSetting("autoconnect", v).then(refresh)}
         />
       </PanelSectionRow>
+      {apiOk && autoUpdate !== null && groups.some((g) => g.subscription) && (
+        <PanelSectionRow>
+          <DropdownItem
+            label={t.autoUpdateSubs}
+            rgOptions={autoUpdateOptions.map((m) => ({ data: m, label: m ? t.everyMinutes(m) : t.off }))}
+            selectedOption={autoUpdate}
+            disabled={!!action}
+            onChange={(o) => changeSetting("sub_auto_update", o.data)}
+          />
+        </PanelSectionRow>
+      )}
       <PanelSectionRow>
         <ButtonItem layout="below" onClick={() => showModal(<LogsModal />)}>
           {t.logs}
@@ -597,18 +683,12 @@ function Content() {
         </ButtonItem>
       </PanelSectionRow>
       <PanelSectionRow>
-        {update?.update ? (
-          <ButtonItem layout="below" disabled={!!action} onClick={doUpdate}>
-            {action === "install" ? t.installing : t.updateThrone(update.installed, update.latest)}
-          </ButtonItem>
-        ) : (
-          <ButtonItem layout="below" disabled={!!action} onClick={doCheckUpdate}>
-            {t.checkUpdate}
-          </ButtonItem>
-        )}
+        <ButtonItem layout="below" disabled={!!action} onClick={doCheckUpdate}>
+          {action === "check" ? "…" : t.checkUpdate}
+        </ButtonItem>
       </PanelSectionRow>
       <PanelSectionRow>
-        <div style={{ fontSize: 11, opacity: 0.6 }}>{t.footer(state.version || "?", state.service)}</div>
+        <div style={{ fontSize: 11, opacity: 0.6 }}>{t.footer(state.plugin_version, state.version || "?", state.service)}</div>
       </PanelSectionRow>
     </PanelSection>
   );
@@ -616,6 +696,7 @@ function Content() {
   if (state.gui && (!apiOk || !status)) {
     return (
       <>
+        {updates}
         <PanelSection title={t.vpn}>
           <PanelSectionRow>
             <Field label={t.guiOpen} description={t.guiOpenDesc} />
@@ -635,6 +716,7 @@ function Content() {
           : t.apiDown;
     return (
       <>
+        {updates}
         <PanelSection title={t.vpn}>
           <PanelSectionRow>
             <Field label={msg} description={state.error ? errText(state.api, state.error) : undefined} />
@@ -669,6 +751,7 @@ function Content() {
 
   return (
     <>
+      {updates}
       <PanelSection title={t.vpn}>
         <PanelSectionRow>
           <ToggleField
@@ -679,6 +762,18 @@ function Content() {
             onChange={toggleVpn}
           />
         </PanelSectionRow>
+        {status.kill_switch === "failed" && (
+          <PanelSectionRow>
+            <ButtonItem
+              layout="below"
+              description={t.killSwitchBroken}
+              disabled={!!action}
+              onClick={() => changeSetting("kill_switch", false)}
+            >
+              {action === "setting" ? "…" : t.killSwitchOff}
+            </ButtonItem>
+          </PanelSectionRow>
+        )}
         {status.degraded && (
           <PanelSectionRow>
             <Field label={t.degraded} description={errText(status.degraded, status.degraded)} />
@@ -760,6 +855,11 @@ function Content() {
               </PanelSectionRow>
             )}
           </>
+        )}
+        {problem && problem.group === groupId && (
+          <PanelSectionRow>
+            <Field focusable label={t.subProblem} description={problem.text} />
+          </PanelSectionRow>
         )}
         <PanelSectionRow>
           <ButtonItem layout="below" disabled={!!action} onClick={openAdd}>

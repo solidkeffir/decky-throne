@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Install Throne VPN
+Name[ru]=Установить Throne VPN
+Comment=Decky Loader, Throne and the Game Mode plugin for Steam Deck
+Comment[ru]=Decky Loader, Throne и плагин для игрового режима Steam Deck
+Exec=bash -c "rm -f /tmp/throne-deck-install.sh; if curl -fL --connect-timeout 30 -o /tmp/throne-deck-install.sh https://github.com/solidkeffir/decky-throne/releases/latest/download/throne-deck-install.sh; then bash /tmp/throne-deck-install.sh; else echo 'Download failed / Не удалось скачать установщик'; fi; echo; echo 'Press Enter to close / Нажмите Enter, чтобы закрыть'; read -r"
+Icon=network-vpn
+Terminal=true
+Categories=Network;

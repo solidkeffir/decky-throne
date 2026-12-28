@@ -19,6 +19,8 @@ tmp = tempfile.mkdtemp()
 decky = types.ModuleType("decky")
 decky.DECKY_PLUGIN_RUNTIME_DIR = os.path.join(tmp, "data")
 decky.DECKY_PLUGIN_SETTINGS_DIR = os.path.join(tmp, "settings")
+decky.DECKY_PLUGIN_DIR = os.path.join(tmp, "plugin")
+decky.DECKY_PLUGIN_VERSION = "0.0.0"
 
 
 class _Log:
